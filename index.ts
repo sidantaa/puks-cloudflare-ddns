@@ -190,7 +190,18 @@ export default {
       env.SESSION_SECRET &&
       env.SESSION_SECRET.length >= 32
     );
-
+    
+// Temporary authentication configuration diagnostic
+if (path === "/api/auth-check") {
+  return Response.json({
+    github_client_id: Boolean(env.GITHUB_CLIENT_ID),
+    github_client_secret: Boolean(env.GITHUB_CLIENT_SECRET),
+    admin_github_id: Boolean(env.ADMIN_GITHUB_ID),
+    session_secret: Boolean(env.SESSION_SECRET),
+    session_secret_valid:
+      Boolean(env.SESSION_SECRET && env.SESSION_SECRET.length >= 32)
+  });
+}
     // Existing public health endpoint
     if (path === "/api/health") {
       return Response.json({
