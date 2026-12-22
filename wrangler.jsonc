@@ -3,5 +3,12 @@
   "name": "puks-cloudflare-ddns",
   "main": "index.ts",
   "compatibility_date": "2026-12-01",
-  "workers_dev": true
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "puks-ddns-db",
+      "database_id": "1cfd81ee-9552-412f-b739-ea6039899bc2"
+    }
+  ]
 }
