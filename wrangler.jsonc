@@ -4,6 +4,12 @@
   "main": "index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+
+  "vars": {
+    "ADMIN_GITHUB_ID": "35427754",
+    "GITHUB_CLIENT_ID": "Ov23Ii6d5ENI63Vtv6hK"
+  },
+
   "d1_databases": [
     {
       "binding": "DB",
