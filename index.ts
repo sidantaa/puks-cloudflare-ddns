@@ -6,107 +6,40 @@ interface Env {
   SESSION_SECRET: string;
 }
 
+interface GitHubUser {
+  id: number;
+  login: string;
+}
+
+interface AdminSession {
+  session_hash: string;
+  github_user_id: string;
+  github_login: string;
+  csrf_hash: string;
+  expires_at: number;
+}
+
 const SESSION_SECONDS = 3600;
-const STATE_SECONDS = 600;
+const OAUTH_STATE_SECONDS = 600;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-const securityHeaders = {
-  "Content-Type": "text/html; charset=UTF-8",
-  "Cache-Control": "no-store",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-  "X-Frame-Options": "DENY",
-  "Content-Security-Policy":
-    "default-src 'none'; style-src 'unsafe-inline'; " +
-    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-};
+// ==================================================
+// GENERAL HELPERS
+// ==================================================
 
-// --------------------------------------------------
-// RESPONSE HELPERS
-// --------------------------------------------------
-
-function html(content: string, status = 200): Response {
-  return new Response(content, {
-    status,
-    headers: securityHeaders
-  });
+function now(): number {
+  return Math.floor(Date.now() / 1000);
 }
 
-function redirect(location: string): Response {
-  return new Response(null, {
-    status: 303,
-    headers: {
-      Location: location,
-      "Cache-Control": "no-store",
-      "Referrer-Policy": "no-referrer"
-    }
-  });
-}
-
-function json(data: unknown, status = 200): Response {
-  return Response.json(data, {
-    status,
-    headers: {
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff"
-    }
-  });
-}
-
-function escapeHtml(value: string): string {
-  const replacements: Record<string, string> = {
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  };
-
-  return value.replace(
-    /[&<>"']/g,
-    char => replacements[char]
+function randomToken(bytes = 32): string {
+  const data = crypto.getRandomValues(
+    new Uint8Array(bytes)
   );
+
+  return base64url(data);
 }
-
-// --------------------------------------------------
-// COOKIE HELPERS
-// --------------------------------------------------
-
-function getCookie(
-  request: Request,
-  name: string
-): string | null {
-  const cookieHeader = request.headers.get("Cookie") || "";
-
-  for (const cookie of cookieHeader.split(";")) {
-    const [key, ...value] = cookie.trim().split("=");
-
-    if (key === name) {
-      return value.join("=");
-    }
-  }
-
-  return null;
-}
-
-function setCookie(
-  name: string,
-  value: string,
-  maxAge: number,
-  sameSite: "Lax" | "Strict" = "Lax"
-): string {
-  return (
-    `${name}=${value}; ` +
-    `Path=/; HttpOnly; Secure; ` +
-    `SameSite=${sameSite}; Max-Age=${maxAge}`
-  );
-}
-
-// --------------------------------------------------
-// CRYPTOGRAPHIC HELPERS
-// --------------------------------------------------
 
 function base64url(bytes: Uint8Array): string {
   let binary = "";
@@ -143,7 +76,119 @@ function decodeBase64url(value: string): Uint8Array {
   );
 }
 
-async function getSigningKey(
+async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    encoder.encode(value)
+  );
+
+  return base64url(new Uint8Array(digest));
+}
+
+function escapeHtml(value: string): string {
+  const replacements: Record<string, string> = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  };
+
+  return value.replace(
+    /[&<>"']/g,
+    char => replacements[char]
+  );
+}
+
+function html(content: string, status = 200): Response {
+  return new Response(content, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=UTF-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+      "Content-Security-Policy":
+        "default-src 'none'; " +
+        "style-src 'unsafe-inline'; " +
+        "base-uri 'none'; " +
+        "form-action 'self'; " +
+        "frame-ancestors 'none'"
+    }
+  });
+}
+
+function json(data: unknown, status = 200): Response {
+  return Response.json(data, {
+    status,
+    headers: {
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    }
+  });
+}
+
+function redirect(location: string): Response {
+  return new Response(null, {
+    status: 303,
+    headers: {
+      Location: location,
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer"
+    }
+  });
+}
+
+// ==================================================
+// COOKIES
+// ==================================================
+
+function getCookie(
+  request: Request,
+  name: string
+): string | null {
+  const header = request.headers.get("Cookie") || "";
+
+  for (const cookie of header.split(";")) {
+    const [key, ...value] = cookie.trim().split("=");
+
+    if (key === name) {
+      return value.join("=");
+    }
+  }
+
+  return null;
+}
+
+function cookie(
+  name: string,
+  value: string,
+  maxAge: number,
+  sameSite: "Lax" | "Strict" = "Lax"
+): string {
+  return (
+    `${name}=${value}; ` +
+    `Path=/; HttpOnly; Secure; ` +
+    `SameSite=${sameSite}; Max-Age=${maxAge}`
+  );
+}
+
+function clearCookie(
+  response: Response,
+  name: string
+): void {
+  response.headers.append(
+    "Set-Cookie",
+    cookie(name, "", 0)
+  );
+}
+
+// ==================================================
+// OAUTH STATE SIGNING
+// ==================================================
+
+async function signingKey(
   secret: string
 ): Promise<CryptoKey> {
   return crypto.subtle.importKey(
@@ -158,7 +203,7 @@ async function getSigningKey(
   );
 }
 
-async function createSignedToken(
+async function signState(
   payload: object,
   secret: string
 ): Promise<string> {
@@ -166,7 +211,7 @@ async function createSignedToken(
     encoder.encode(JSON.stringify(payload))
   );
 
-  const key = await getSigningKey(secret);
+  const key = await signingKey(secret);
 
   const signature = await crypto.subtle.sign(
     "HMAC",
@@ -174,14 +219,17 @@ async function createSignedToken(
     encoder.encode(data)
   );
 
-  return `${data}.${base64url(new Uint8Array(signature))}`;
+  return (
+    `${data}.` +
+    base64url(new Uint8Array(signature))
+  );
 }
 
-async function verifySignedToken(
+async function verifyState(
   token: string | null,
   secret: string
 ): Promise<Record<string, unknown> | null> {
-  if (!token || token.length > 4096 || !secret) {
+  if (!token || token.length > 4096) {
     return null;
   }
 
@@ -194,7 +242,7 @@ async function verifySignedToken(
 
     const [data, signature] = parts;
 
-    const key = await getSigningKey(secret);
+    const key = await signingKey(secret);
 
     const valid = await crypto.subtle.verify(
       "HMAC",
@@ -215,7 +263,7 @@ async function verifySignedToken(
       !payload ||
       typeof payload !== "object" ||
       typeof payload.exp !== "number" ||
-      payload.exp <= Math.floor(Date.now() / 1000)
+      payload.exp <= now()
     ) {
       return null;
     }
@@ -226,9 +274,9 @@ async function verifySignedToken(
   }
 }
 
-// --------------------------------------------------
-// AUTHENTICATION HELPERS
-// --------------------------------------------------
+// ==================================================
+// AUTH CONFIGURATION
+// ==================================================
 
 function authConfigured(env: Env): boolean {
   return Boolean(
@@ -240,24 +288,93 @@ function authConfigured(env: Env): boolean {
   );
 }
 
+// ==================================================
+// DATABASE-BACKED ADMIN SESSIONS
+// ==================================================
+
+async function createAdminSession(
+  env: Env,
+  user: GitHubUser
+): Promise<{
+  sessionToken: string;
+  csrfToken: string;
+}> {
+  const sessionToken = randomToken(48);
+  const csrfToken = randomToken(32);
+
+  const sessionHash = await sha256(sessionToken);
+  const csrfHash = await sha256(csrfToken);
+
+  await env.DB.prepare(
+    `
+    INSERT INTO admin_sessions (
+      session_hash,
+      github_user_id,
+      github_login,
+      csrf_hash,
+      expires_at
+    )
+    VALUES (?, ?, ?, ?, ?)
+    `
+  )
+    .bind(
+      sessionHash,
+      String(user.id),
+      user.login,
+      csrfHash,
+      now() + SESSION_SECONDS
+    )
+    .run();
+
+  return {
+    sessionToken,
+    csrfToken
+  };
+}
+
 async function getAdminSession(
   request: Request,
   env: Env
-): Promise<Record<string, unknown> | null> {
-  if (!authConfigured(env)) {
+): Promise<AdminSession | null> {
+  const token = getCookie(
+    request,
+    "puks_admin_session"
+  );
+
+  if (!token || !authConfigured(env)) {
     return null;
   }
 
-  const session = await verifySignedToken(
-    getCookie(request, "puks_admin_session"),
-    env.SESSION_SECRET
-  );
+  if (!/^[A-Za-z0-9_-]{64}$/.test(token)) {
+    return null;
+  }
+
+  const sessionHash = await sha256(token);
+
+  const session = await env.DB.prepare(
+    `
+    SELECT
+      session_hash,
+      github_user_id,
+      github_login,
+      csrf_hash,
+      expires_at
+    FROM admin_sessions
+    WHERE session_hash = ?
+      AND expires_at > ?
+    LIMIT 1
+    `
+  )
+    .bind(sessionHash, now())
+    .first<AdminSession>();
+
+  if (!session) {
+    return null;
+  }
 
   if (
-    !session ||
-    session.role !== "admin" ||
-    !Number.isSafeInteger(session.uid) ||
-    String(session.uid) !== env.ADMIN_GITHUB_ID.trim()
+    session.github_user_id !==
+    env.ADMIN_GITHUB_ID.trim()
   ) {
     return null;
   }
@@ -265,32 +382,38 @@ async function getAdminSession(
   return session;
 }
 
-function clearAuthCookies(response: Response): Response {
-  response.headers.append(
-    "Set-Cookie",
-    setCookie("puks_oauth_state", "", 0)
+async function revokeAdminSession(
+  request: Request,
+  env: Env
+): Promise<void> {
+  const token = getCookie(
+    request,
+    "puks_admin_session"
   );
 
-  response.headers.append(
-    "Set-Cookie",
-    setCookie("puks_admin_session", "", 0, "Strict")
-  );
+  if (!token) {
+    return;
+  }
 
-  return response;
+  const sessionHash = await sha256(token);
+
+  await env.DB.prepare(
+    "DELETE FROM admin_sessions WHERE session_hash = ?"
+  )
+    .bind(sessionHash)
+    .run();
 }
 
-// --------------------------------------------------
-// PAGE STYLES
-// --------------------------------------------------
+// ==================================================
+// PAGE DESIGN
+// ==================================================
 
 const styles = `
   :root {
-    color-scheme: light;
     --primary: #6366f1;
     --secondary: #9333ea;
     --background: #f5f3ff;
     --text: #1e1b4b;
-    --card: #ffffff;
   }
 
   * {
@@ -300,38 +423,35 @@ const styles = `
   body {
     margin: 0;
     min-height: 100vh;
-    font-family: system-ui, -apple-system,
-      BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: system-ui, sans-serif;
     background: var(--background);
     color: var(--text);
   }
 
-  .center-page {
+  .center {
+    min-height: 100vh;
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 100vh;
     padding: 24px;
   }
 
   .card {
-    background: var(--card);
+    background: white;
     border-radius: 22px;
     padding: 40px;
     width: 100%;
-    max-width: 460px;
-    box-shadow: 0 20px 60px rgba(76, 29, 149, 0.12);
+    max-width: 480px;
     text-align: center;
+    box-shadow: 0 20px 60px rgba(76, 29, 149, .12);
   }
 
   .logo {
     font-size: 46px;
-    margin-bottom: 12px;
   }
 
   h1 {
-    font-size: 28px;
-    margin: 10px 0;
+    margin: 15px 0;
   }
 
   p {
@@ -350,9 +470,8 @@ const styles = `
       var(--secondary)
     );
     color: white;
-    text-decoration: none;
-    font-size: 15px;
     font-weight: 600;
+    text-decoration: none;
     cursor: pointer;
   }
 
@@ -366,44 +485,34 @@ const styles = `
     outline-offset: 3px;
   }
 
-  .muted {
-    font-size: 13px;
-    color: #94a3b8;
-    margin-top: 25px;
-  }
-
-  .dashboard-header {
-    padding: 25px;
+  .header {
     background: linear-gradient(
       135deg,
       #4338ca,
       #7c3aed
     );
     color: white;
+    padding: 28px;
   }
 
-  .dashboard-header h1 {
-    margin: 0;
-  }
-
-  .dashboard-container {
+  .container {
     max-width: 1100px;
     margin: 35px auto;
     padding: 20px;
   }
 
-  .dashboard-card {
+  .panel {
     background: white;
     border-radius: 18px;
     padding: 30px;
-    box-shadow: 0 10px 35px rgba(76, 29, 149, 0.08);
+    box-shadow: 0 10px 35px rgba(76, 29, 149, .08);
   }
 
   .badge {
     display: inline-block;
-    padding: 8px 14px;
     background: #dcfce7;
     color: #166534;
+    padding: 8px 14px;
     border-radius: 20px;
     font-size: 13px;
     font-weight: 600;
@@ -413,18 +522,10 @@ const styles = `
     .card {
       padding: 28px 20px;
     }
-
-    h1 {
-      font-size: 24px;
-    }
   }
 `;
 
-// --------------------------------------------------
-// HTML LAYOUT
-// --------------------------------------------------
-
-function layout(title: string, content: string): string {
+function layout(title: string, body: string): string {
   return `
     <!DOCTYPE html>
     <html lang="en">
@@ -438,29 +539,28 @@ function layout(title: string, content: string): string {
       <style>${styles}</style>
     </head>
     <body>
-      ${content}
+      ${body}
     </body>
     </html>
   `;
 }
 
-// --------------------------------------------------
-// PUBLIC HOMEPAGE
-// --------------------------------------------------
+// ==================================================
+// PAGES
+// ==================================================
 
 function homePage(): Response {
   return html(
     layout(
       "PUKS Cloudflare DDNS",
       `
-      <main class="center-page">
+      <main class="center">
         <section class="card">
           <div class="logo">🌐</div>
-
           <h1>PUKS Cloudflare DDNS</h1>
 
           <p>
-            A secure, open-source Dynamic DNS platform
+            Secure, open-source Dynamic DNS
             powered by Cloudflare Workers.
           </p>
 
@@ -472,9 +572,9 @@ function homePage(): Response {
             Administrator Portal
           </a>
 
-          <div class="muted">
+          <p>
             DDNS services are currently under development.
-          </div>
+          </p>
         </section>
       </main>
       `
@@ -482,37 +582,36 @@ function homePage(): Response {
   );
 }
 
-// --------------------------------------------------
-// ADMIN LOGIN PAGE
-// --------------------------------------------------
-
-function adminLoginPage(): Response {
+function loginPage(
+  message = ""
+): Response {
   return html(
     layout(
-      "PUKS DDNS Administrator Login",
+      "PUKS Administrator Login",
       `
-      <main class="center-page">
+      <main class="center">
         <section class="card">
           <div class="logo">🔐</div>
 
           <h1>Administrator Login</h1>
 
-          <p>
-            Welcome to PUKS Cloudflare DDNS.
-          </p>
+          ${
+            message
+              ? `<p>${escapeHtml(message)}</p>`
+              : ""
+          }
 
           <p>
-            Sign in using your authorized GitHub account
-            to access the administrator dashboard.
+            Sign in using your authorized GitHub account.
           </p>
 
           <a class="button" href="/auth/github">
             Sign in with GitHub
           </a>
 
-          <div class="muted">
+          <p>
             Authorized administrators only.
-          </div>
+          </p>
         </section>
       </main>
       `
@@ -520,30 +619,25 @@ function adminLoginPage(): Response {
   );
 }
 
-// --------------------------------------------------
-// ADMIN DASHBOARD
-// --------------------------------------------------
-
-function adminDashboard(
-  session: Record<string, unknown>
+function dashboardPage(
+  session: AdminSession,
+  csrfToken: string
 ): Response {
   const username = escapeHtml(
-    String(session.login || "Administrator")
+    session.github_login
   );
 
   return html(
     layout(
-      "PUKS DDNS Admin Dashboard",
+      "PUKS DDNS Admin",
       `
-      <header class="dashboard-header">
+      <header class="header">
         <h1>🌐 PUKS Cloudflare DDNS</h1>
-        <p style="color:#e0e7ff">
-          Administrator Control Panel
-        </p>
+        <div>Administrator Control Panel</div>
       </header>
 
-      <main class="dashboard-container">
-        <section class="dashboard-card">
+      <main class="container">
+        <section class="panel">
           <span class="badge">
             ● Authenticated Administrator
           </span>
@@ -556,16 +650,22 @@ function adminDashboard(
           </p>
 
           <p>
-            This is the first version of your
-            administrator dashboard.
+            Your administrator session is stored securely
+            in Cloudflare D1.
           </p>
 
           <p>
-            User approvals, DNS management, statistics,
-            and audit logs will be added next.
+            User approvals, DNS management,
+            statistics and audit logs are coming next.
           </p>
 
           <form method="POST" action="/auth/logout">
+            <input
+              type="hidden"
+              name="csrf"
+              value="${escapeHtml(csrfToken)}"
+            >
+
             <button class="button" type="submit">
               Sign out
             </button>
@@ -577,9 +677,9 @@ function adminDashboard(
   );
 }
 
-// --------------------------------------------------
-// MAIN CLOUDFLARE WORKER
-// --------------------------------------------------
+// ==================================================
+// MAIN WORKER
+// ==================================================
 
 export default {
   async fetch(
@@ -590,10 +690,13 @@ export default {
     const path = url.pathname;
 
     // ----------------------------------------------
-    // PUBLIC HEALTH CHECK
+    // HEALTH
     // ----------------------------------------------
 
-    if (path === "/api/health" && request.method === "GET") {
+    if (
+      path === "/api/health" &&
+      request.method === "GET"
+    ) {
       return json({
         success: true,
         service: "PUKS Cloudflare DDNS",
@@ -602,10 +705,13 @@ export default {
     }
 
     // ----------------------------------------------
-    // DATABASE HEALTH CHECK
+    // DATABASE HEALTH
     // ----------------------------------------------
 
-    if (path === "/api/db-health" && request.method === "GET") {
+    if (
+      path === "/api/db-health" &&
+      request.method === "GET"
+    ) {
       try {
         const result = await env.DB
           .prepare("SELECT 1 AS connected")
@@ -631,49 +737,58 @@ export default {
     }
 
     // ----------------------------------------------
-    // PUBLIC HOMEPAGE
+    // HOMEPAGE
     // ----------------------------------------------
 
-    if (path === "/" && request.method === "GET") {
+    if (
+      path === "/" &&
+      request.method === "GET"
+    ) {
       return homePage();
     }
 
     // ----------------------------------------------
-    // ADMINISTRATOR LOGIN PAGE
+    // ADMIN DASHBOARD OR LOGIN PAGE
     // ----------------------------------------------
 
-    if (path === "/admin" && request.method === "GET") {
+    if (
+      path === "/admin" &&
+      request.method === "GET"
+    ) {
       if (!authConfigured(env)) {
-        return html(
-          layout(
-            "Configuration Error",
-            `
-            <main class="center-page">
-              <section class="card">
-                <h1>Configuration Error</h1>
-                <p>
-                  Administrator authentication
-                  is not configured.
-                </p>
-              </section>
-            </main>
-            `
-          ),
-          503
+        return new Response(
+          "Authentication is not configured",
+          { status: 503 }
         );
       }
 
-      const session = await getAdminSession(request, env);
+      const session = await getAdminSession(
+        request,
+        env
+      );
 
       if (!session) {
-        return adminLoginPage();
+        return loginPage();
       }
 
-      return adminDashboard(session);
+      // CSRF token is generated for the page and
+      // stored in the session database record.
+      // For the initial implementation, use a
+      // short-lived signed form token instead.
+      const csrfToken = await signState(
+        {
+          purpose: "logout",
+          sid: session.session_hash,
+          exp: now() + 600
+        },
+        env.SESSION_SECRET
+      );
+
+      return dashboardPage(session, csrfToken);
     }
 
     // ----------------------------------------------
-    // START GITHUB OAUTH
+    // START GITHUB LOGIN
     // ----------------------------------------------
 
     if (
@@ -687,7 +802,6 @@ export default {
         );
       }
 
-      // Already authenticated? Go to dashboard.
       const existingSession = await getAdminSession(
         request,
         env
@@ -697,22 +811,18 @@ export default {
         return redirect("/admin");
       }
 
-      const state = base64url(
-        crypto.getRandomValues(new Uint8Array(32))
-      );
+      const state = randomToken(32);
 
-      const now = Math.floor(Date.now() / 1000);
-
-      const stateToken = await createSignedToken(
+      const stateToken = await signState(
         {
           purpose: "oauth",
           state,
-          exp: now + STATE_SECONDS
+          exp: now() + OAUTH_STATE_SECONDS
         },
         env.SESSION_SECRET
       );
 
-      const callbackUrl =
+      const callback =
         `${url.origin}/auth/github/callback`;
 
       const githubUrl = new URL(
@@ -726,20 +836,27 @@ export default {
 
       githubUrl.searchParams.set(
         "redirect_uri",
-        callbackUrl
+        callback
       );
 
-      githubUrl.searchParams.set("state", state);
-      githubUrl.searchParams.set("allow_signup", "false");
+      githubUrl.searchParams.set(
+        "state",
+        state
+      );
+
+      githubUrl.searchParams.set(
+        "allow_signup",
+        "false"
+      );
 
       const response = redirect(githubUrl.toString());
 
       response.headers.append(
         "Set-Cookie",
-        setCookie(
+        cookie(
           "puks_oauth_state",
           stateToken,
-          STATE_SECONDS
+          OAUTH_STATE_SECONDS
         )
       );
 
@@ -747,7 +864,7 @@ export default {
     }
 
     // ----------------------------------------------
-    // GITHUB OAUTH CALLBACK
+    // GITHUB CALLBACK
     // ----------------------------------------------
 
     if (
@@ -764,13 +881,8 @@ export default {
       const code = url.searchParams.get("code");
       const receivedState = url.searchParams.get("state");
 
-      const stateCookie = getCookie(
-        request,
-        "puks_oauth_state"
-      );
-
-      const savedState = await verifySignedToken(
-        stateCookie,
+      const savedState = await verifyState(
+        getCookie(request, "puks_oauth_state"),
         env.SESSION_SECRET
       );
 
@@ -779,19 +891,17 @@ export default {
         !receivedState ||
         !savedState ||
         savedState.purpose !== "oauth" ||
-        typeof savedState.state !== "string" ||
         savedState.state !== receivedState
       ) {
         return html(
           layout(
             "Login Error",
             `
-            <main class="center-page">
+            <main class="center">
               <section class="card">
                 <h1>Login request expired</h1>
                 <p>
-                  The GitHub authentication request
-                  was invalid or expired.
+                  Please return to the login page.
                 </p>
                 <a class="button" href="/admin">
                   Return to login
@@ -805,13 +915,12 @@ export default {
       }
 
       try {
-        // Exchange authorization code for access token.
         const tokenResponse = await fetch(
           "https://github.com/login/oauth/access_token",
           {
             method: "POST",
             headers: {
-              "Accept": "application/json",
+              Accept: "application/json",
               "Content-Type": "application/json"
             },
             body: JSON.stringify({
@@ -825,7 +934,7 @@ export default {
         );
 
         if (!tokenResponse.ok) {
-          throw new Error("Token exchange failed");
+          throw new Error("GitHub token exchange failed");
         }
 
         const tokenData: {
@@ -833,11 +942,13 @@ export default {
           error?: string;
         } = await tokenResponse.json();
 
-        if (!tokenData.access_token || tokenData.error) {
+        if (
+          tokenData.error ||
+          !tokenData.access_token
+        ) {
           throw new Error("GitHub token unavailable");
         }
 
-        // Retrieve authenticated GitHub identity.
         const userResponse = await fetch(
           "https://api.github.com/user",
           {
@@ -855,12 +966,9 @@ export default {
           throw new Error("GitHub identity lookup failed");
         }
 
-        const githubUser: {
-          id?: number;
-          login?: string;
-        } = await userResponse.json();
+        const githubUser =
+          await userResponse.json() as GitHubUser;
 
-        // Enforce administrator identity.
         if (
           !Number.isSafeInteger(githubUser.id) ||
           String(githubUser.id) !==
@@ -870,13 +978,12 @@ export default {
             layout(
               "Access Denied",
               `
-              <main class="center-page">
+              <main class="center">
                 <section class="card">
-                  <div class="logo">⛔</div>
-                  <h1>Access Denied</h1>
+                  <h1>⛔ Access Denied</h1>
                   <p>
-                    This GitHub account is not authorized
-                    to administer PUKS Cloudflare DDNS.
+                    This GitHub account is not
+                    an authorized administrator.
                   </p>
                   <a class="button" href="/">
                     Return Home
@@ -889,35 +996,26 @@ export default {
           );
         }
 
-        // Create administrator session.
-        const now = Math.floor(Date.now() / 1000);
-
-        const sessionToken = await createSignedToken(
-          {
-            role: "admin",
-            uid: githubUser.id,
-            login: githubUser.login || "Administrator",
-            exp: now + SESSION_SECONDS
-          },
-          env.SESSION_SECRET
+        const newSession = await createAdminSession(
+          env,
+          githubUser
         );
 
         const response = redirect("/admin");
 
         response.headers.append(
           "Set-Cookie",
-          setCookie(
+          cookie(
             "puks_admin_session",
-            sessionToken,
+            newSession.sessionToken,
             SESSION_SECONDS,
-            "Lax"
+            "Strict"
           )
         );
 
-        // Clear temporary OAuth state.
-        response.headers.append(
-          "Set-Cookie",
-          setCookie("puks_oauth_state", "", 0)
+        clearCookie(
+          response,
+          "puks_oauth_state"
         );
 
         return response;
@@ -926,17 +1024,12 @@ export default {
           layout(
             "Authentication Failed",
             `
-            <main class="center-page">
+            <main class="center">
               <section class="card">
-                <div class="logo">⚠️</div>
                 <h1>Authentication Failed</h1>
                 <p>
-                  GitHub authentication could not
-                  be completed.
-                </p>
-                <p>
-                  Return to the login page before
-                  starting another attempt.
+                  GitHub authentication could
+                  not be completed.
                 </p>
                 <a class="button" href="/admin">
                   Return to login
@@ -951,41 +1044,83 @@ export default {
     }
 
     // ----------------------------------------------
-    // LOGOUT
+    // LOGOUT WITH SERVER-SIDE REVOCATION
     // ----------------------------------------------
-if (path === "/auth/logout") {
-  if (request.method !== "POST") {
-    return new Response("Method Not Allowed", {
-      status: 405,
-      headers: {
-        "Allow": "POST"
+
+    if (
+      path === "/auth/logout" &&
+      request.method === "POST"
+    ) {
+      const session = await getAdminSession(
+        request,
+        env
+      );
+
+      if (!session) {
+        return new Response(
+          "Unauthorized",
+          { status: 401 }
+        );
       }
-    });
-  }
 
-  const response = new Response(null, {
-    status: 303,
-    headers: {
-      "Location": "/admin",
-      "Cache-Control": "no-store"
+      const origin = request.headers.get("Origin");
+
+      if (origin !== url.origin) {
+        return new Response(
+          "Forbidden",
+          { status: 403 }
+        );
+      }
+
+      const form = await request.formData();
+      const csrf = form.get("csrf");
+
+      if (typeof csrf !== "string") {
+        return new Response(
+          "Invalid CSRF token",
+          { status: 403 }
+        );
+      }
+
+      const csrfPayload = await verifyState(
+        csrf,
+        env.SESSION_SECRET
+      );
+
+      if (
+        !csrfPayload ||
+        csrfPayload.purpose !== "logout" ||
+        csrfPayload.sid !== session.session_hash
+      ) {
+        return new Response(
+          "Invalid CSRF token",
+          { status: 403 }
+        );
+      }
+
+      await revokeAdminSession(request, env);
+
+      const response = redirect(
+        "/admin?signed_out=1"
+      );
+
+      clearCookie(
+        response,
+        "puks_admin_session"
+      );
+
+      return response;
     }
-  });
-
-  response.headers.append(
-    "Set-Cookie",
-    "puks_admin_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
-  );
-
-  return response;
-}
-
 
     // ----------------------------------------------
-    // PROTECTED ADMIN API
+    // ADMIN API PROTECTION
     // ----------------------------------------------
 
     if (path.startsWith("/api/admin/")) {
-      const session = await getAdminSession(request, env);
+      const session = await getAdminSession(
+        request,
+        env
+      );
 
       if (!session) {
         return json(
@@ -1007,7 +1142,7 @@ if (path === "/auth/logout") {
     }
 
     // ----------------------------------------------
-    // BLOCK UNIMPLEMENTED ADMIN ROUTES
+    // BLOCK UNKNOWN ADMIN ROUTES
     // ----------------------------------------------
 
     if (path.startsWith("/admin/")) {
@@ -1016,10 +1151,6 @@ if (path === "/auth/logout") {
         { status: 404 }
       );
     }
-
-    // ----------------------------------------------
-    // DEFAULT RESPONSE
-    // ----------------------------------------------
 
     return new Response(
       "Not found",
