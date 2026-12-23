@@ -953,31 +953,32 @@ export default {
     // ----------------------------------------------
     // LOGOUT
     // ----------------------------------------------
-
-    if (
-      path === "/auth/logout" &&
-      request.method === "POST"
-    ) {
-      const session = await getAdminSession(request, env);
-
-      if (!session) {
-        return new Response(
-          "Unauthorized",
-          { status: 401 }
-        );
+if (path === "/auth/logout") {
+  if (request.method !== "POST") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: {
+        Allow: "POST"
       }
+    });
+  }
 
-      const origin = request.headers.get("Origin");
+  const response = redirect("/admin");
 
-      if (origin !== url.origin) {
-        return new Response(
-          "Forbidden",
-          { status: 403 }
-        );
-      }
+  response.headers.append(
+    "Set-Cookie",
+    secureCookie(
+      "puks_admin_session",
+      "",
+      0,
+      "Strict"
+    )
+  );
 
-      return clearAuthCookies(redirect("/"));
-    }
+  response.headers.set("Cache-Control", "no-store");
+
+  return response;
+}
 
     // ----------------------------------------------
     // PROTECTED ADMIN API
