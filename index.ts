@@ -910,7 +910,7 @@ export default {
             "puks_admin_session",
             sessionToken,
             SESSION_SECONDS,
-            "Strict"
+            "Lax"
           )
         );
 
