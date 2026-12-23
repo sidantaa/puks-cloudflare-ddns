@@ -958,27 +958,27 @@ if (path === "/auth/logout") {
     return new Response("Method Not Allowed", {
       status: 405,
       headers: {
-        Allow: "POST"
+        "Allow": "POST"
       }
     });
   }
 
-  const response = redirect("/admin");
+  const response = new Response(null, {
+    status: 303,
+    headers: {
+      "Location": "/admin",
+      "Cache-Control": "no-store"
+    }
+  });
 
   response.headers.append(
     "Set-Cookie",
-    secureCookie(
-      "puks_admin_session",
-      "",
-      0,
-      "Strict"
-    )
+    "puks_admin_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
   );
-
-  response.headers.set("Cache-Control", "no-store");
 
   return response;
 }
+
 
     // ----------------------------------------------
     // PROTECTED ADMIN API
